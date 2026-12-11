@@ -74,7 +74,7 @@ jobs:
           -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
           -Dsonar.qualitygate.wait=true
 
-  # 6-7: build the Docker image and publish it to Docker Hub
+  # 6-7: build the Docker image, smoke test it and publish it to Docker Hub
   docker:
     needs: quality-gate
     runs-on: ubuntu-latest
@@ -92,7 +92,39 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # The Dockerfile builds the JAR itself (multi-stage build)
+      # The Dockerfile builds the JAR itself (multi-stage build).
+      # Build first into the local Docker engine, so the image can be tested before it is published
+      - name: Build image for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: battleship-game:smoke-test
+
+      # Smoke test: the container must start and answer POST /register with REGISTERED
+      # (contract in STUDENT_API.md); otherwise the job fails and nothing is pushed
+      - name: Smoke test the image
+        run: |
+          docker run -d --name smoke -p 8080:8080 battleship-game:smoke-test
+          for i in $(seq 1 30); do
+            RESPONSE=$(curl -s -X POST http://localhost:8080/register \
+              -H "Content-Type: application/json" \
+              -d '{"playerName":"SmokeTest","callbackUrl":"http://localhost:9090"}' || true)
+            if echo "$RESPONSE" | grep -q '"REGISTERED"'; then
+              echo "Smoke test passed: $RESPONSE"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Smoke test failed, last response: $RESPONSE"
+          docker logs smoke
+          exit 1
+
+      - name: Stop the smoke test container
+        if: always()
+        run: docker rm -f smoke || true
+
+      # Same build (served from the cache), now pushed to Docker Hub
       - name: Build and push image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
