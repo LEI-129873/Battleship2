@@ -6,6 +6,10 @@ on:
   # Allows running the pipeline manually from the Actions tab
   workflow_dispatch:
 
+# Least privilege by default; jobs that need more (Pages) ask for it themselves
+permissions:
+  contents: read
+
 # Only one deployment at a time; a newer push cancels the older run
 concurrency:
   group: complete-pipeline
