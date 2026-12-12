@@ -217,8 +217,33 @@
 					<!-- não falha por causa de comentários Javadoc em falta ou mal formados -->
 					<doclint>none</doclint>
 					<failOnError>false</failOnError>
+					<!-- mvn javadoc:javadoc escreve em docs/apidocs (publicado no GitHub Pages) -->
+					<outputDirectory>${project.basedir}/docs</outputDirectory>
 				</configuration>
 			</plugin>
 		</plugins>
 	</build>
+
+	<reporting>
+		<plugins>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-project-info-reports-plugin</artifactId>
+				<version>3.9.0</version>
+				<reportSets>
+					<reportSet>
+						<!-- sem o relatório "index": a página inicial é src/site/resources/index.html (feita a partir do README) -->
+						<reports>
+							<report>summary</report>
+							<report>team</report>
+							<report>dependencies</report>
+							<report>dependency-info</report>
+							<report>plugin-management</report>
+							<report>plugins</report>
+						</reports>
+					</reportSet>
+				</reportSets>
+			</plugin>
+		</plugins>
+	</reporting>
 </project>

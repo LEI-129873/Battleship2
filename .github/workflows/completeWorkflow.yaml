@@ -3,6 +3,9 @@ name: Complete CI/CD Pipeline
 on:
   push:
     branches: [ "main" ]
+  # Runs the same checks on pull requests, without publishing anything
+  pull_request:
+    branches: [ "main" ]
   # Allows running the pipeline manually from the Actions tab
   workflow_dispatch:
 
@@ -10,10 +13,13 @@ on:
 permissions:
   contents: read
 
-# Only one deployment at a time; a newer push cancels the older run
+# One run per branch/PR at a time; a newer push cancels the older run
 concurrency:
-  group: complete-pipeline
+  group: complete-pipeline-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  IMAGE_NAME: battleship-game
 
 jobs:
   # 1-4: checkout, dependencies, compile, unit tests
@@ -42,6 +48,15 @@ jobs:
 
       - name: Run unit tests
         run: mvn -B test
+
+      # Keeps the JUnit reports of every run, also when a test fails
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          retention-days: 14
 
   # 5: static analysis and Quality Gate on SonarQube Cloud
   quality-gate:
@@ -74,7 +89,7 @@ jobs:
           -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
           -Dsonar.qualitygate.wait=true
 
-  # 6-7: build the Docker image and publish it to Docker Hub
+  # 6-7: build the Docker image, test it and publish it to Docker Hub
   docker:
     needs: quality-gate
     runs-on: ubuntu-latest
@@ -83,26 +98,67 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Version from pom.xml (e.g. 2.0), used as an extra image tag
+      - name: Read project version
+        id: version
+        run: |
+          VERSION=$(python3 -c "import xml.etree.ElementTree as ET; ns={'m':'http://maven.apache.org/POM/4.0.0'}; print(ET.parse('pom.xml').getroot().find('m:version', ns).text)")
+          echo "Project version: $VERSION"
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The Dockerfile builds the JAR itself (multi-stage build); load keeps the image locally for the smoke test
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:test
+
+      # Starts the container and checks that the server answers POST /register (STUDENT_API.md)
+      - name: Smoke test the image
+        run: |
+          docker run -d --name smoke -p 8080:8080 ${{ env.IMAGE_NAME }}:test
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://localhost:8080; then break; fi
+            sleep 2
+          done
+          RESPONSE=$(curl -s -X POST http://localhost:8080/register \
+            -H 'Content-Type: application/json' \
+            -d '{"playerName":"ci-smoke-test","callbackUrl":"http://localhost:9090"}')
+          echo "$RESPONSE"
+          if ! echo "$RESPONSE" | grep -q '"REGISTERED"'; then
+            echo "::error::The container did not answer POST /register with REGISTERED"
+            docker logs smoke
+            exit 1
+          fi
+
+      - name: Stop smoke test container
+        if: always()
+        run: docker rm -f smoke || true
+
+      # Publishing only happens from main (pull requests stop after the smoke test)
       - name: Log in to Docker Hub
+        if: github.ref == 'refs/heads/main'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      # The Dockerfile builds the JAR itself (multi-stage build)
-      - name: Build and push image
+      - name: Push image
+        if: github.ref == 'refs/heads/main'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/battleship-game:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/battleship-game:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.value }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
 
-  # 8: refresh the documentation published on GitHub Pages
+  # 8: rebuild the documentation and publish it on GitHub Pages
   pages:
     needs: docker
     runs-on: ubuntu-latest
@@ -120,21 +176,19 @@ jobs:
           distribution: 'temurin'
           cache: maven
 
-      # Regenerate the Javadoc; the committed docs/ folder keeps the landing page and the Maven site
-      - name: Generate Javadoc
-        run: mvn -B javadoc:javadoc
+      # pom.xml sends both to docs/: the Maven site (landing page from src/site/resources) and the Javadoc (docs/apidocs)
+      - name: Generate Maven site and Javadoc
+        run: mvn -B site javadoc:javadoc
 
       - name: Assemble the site
         run: |
+          test -f docs/index.html
+          test -f docs/apidocs/index.html
           mkdir _site
           cp -r docs/. _site/
-          rm -rf _site/apidocs
-          # The plugin version decides the exact folder, so locate it
-          APIDOCS=$(find target -type d -name apidocs | head -1)
-          test -n "$APIDOCS"
-          cp -r "$APIDOCS" _site/apidocs
 
       - name: Configure Pages
+        if: github.ref == 'refs/heads/main'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - name: Upload site artifact
@@ -146,6 +200,7 @@ jobs:
   # is fully uploaded and visible before the deployment looks for it
   deploy-pages:
     needs: pages
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
