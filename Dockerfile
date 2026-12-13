@@ -1,6 +1,7 @@
 # ── Stage 1: Build ────────────────────────────────────────────────────────────
-# Use a slim version of Java 21 (or your preferred version)
-FROM maven:3.9-eclipse-temurin-21 AS build
+# Runs on the build machine's own platform ($BUILDPLATFORM): the JAR is the same for every
+# architecture, so Maven compiles it once, natively, instead of under emulation for each platform
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS build
 
 # Set the working directory inside the container
 WORKDIR /app
@@ -14,6 +15,7 @@ COPY src ./src
 RUN mvn clean package -DskipTests -q
 
 # ── Stage 2: Run ──────────────────────────────────────────────────────────────
+# Built once per target platform (linux/amd64, linux/arm64); only copies the JAR, so no emulation is needed
 FROM eclipse-temurin:21-jre-alpine
 
 WORKDIR /app
