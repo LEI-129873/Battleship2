@@ -171,9 +171,13 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
 
       # Lists the platforms of the published image in the job log (should show linux/amd64 and linux/arm64)
+      # The image name goes through an environment variable instead of ${{ }} inside the script,
+      # so no expression value is pasted into the shell command (script injection)
       - name: Verify published platforms
         if: github.ref == 'refs/heads/main'
-        run: docker buildx imagetools inspect ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+        env:
+          PUBLISHED_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+        run: docker buildx imagetools inspect "$PUBLISHED_IMAGE"
 
   # 8: rebuild the documentation and publish it on GitHub Pages
   pages:
